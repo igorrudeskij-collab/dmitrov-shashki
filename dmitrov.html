@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Шашки: Ночной Дмитров 3D</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body { overflow: hidden; background: #050811; font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #fff; }
+  #ui { position: absolute; top: 15px; left: 15px; right: 15px; display: flex; justify-content: space-between; pointer-events: none; z-index: 10; }
+  .panel { background: rgba(10, 15, 30, 0.75); border: 1px solid rgba(100, 180, 255, 0.3); padding: 10px 15px; border-radius: 12px; backdrop-filter: blur(5px); }
+  .score { font-size: 22px; font-weight: 800; color: #4db8ff; }
+  .speed { font-size: 18px; font-weight: 700; color: #ffae42; }
+  #near-miss { position: absolute; top: 25%; left: 50%; transform: translate(-50%, -50%); font-size: 26px; font-weight: 900; color: #00ffcc; text-shadow: 0 0 15px #00ffcc; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 10; }
+  #controls { position: absolute; bottom: 25px; left: 20px; right: 20px; display: flex; justify-content: space-between; z-index: 10; }
+  .btn-group { display: flex; gap: 15px; }
+  .ctrl-btn { width: 70px; height: 70px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); border: 2px solid rgba(255, 255, 255, 0.3); color: white; font-size: 24px; display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
+  .ctrl-btn:active { background: rgba(77, 184, 255, 0.4); border-color: #4db8ff; }
+  #game-over { position: absolute; inset: 0; background: rgba(5, 8, 17, 0.88); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 20; text-align: center; padding: 20px; }
+  #game-over h1 { font-size: 32px; color: #ff4d4d; margin-bottom: 10px; }
+  #restart-btn { margin-top: 20px; padding: 15px 35px; font-size: 18px; font-weight: bold; background: #4db8ff; color: #050811; border: none; border-radius: 12px; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div class="panel">
+    <div style="font-size: 11px; opacity: 0.7;">ДМИТРОВ • НОЧЬ</div>
+    <div class="score" id="score-val">0</div>
+  </div>
+  <div class="panel" style="text-align: right;">
+    <div style="font-size: 11px; opacity: 0.7;">СКОРОСТЬ</div>
+    <div class="speed"><span id="speed-val">80</span> км/ч</div>
+  </div>
+</div>
+
+<div id="near-miss">ОПАСНЫЙ ОБГОН +250!</div>
+
+<div id="controls">
+  <div class="btn-group">
+    <div class="ctrl-btn" id="btn-left">◀</div>
+    <div class="ctrl-btn" id="btn-right">▶</div>
+  </div>
+  <div class="btn-group">
+    <div class="ctrl-btn" id="btn-brake" style="border-color: rgba(255,80,80,0.5);">🛑</div>
+    <div class="ctrl-btn" id="btn-gas" style="border-color: rgba(80,255,120,0.5);">⚡</div>
+  </div>
+</div>
+
+<div id="game-over">
+  <h1>АВАРИЯ!</h1>
+  <p id="final-score" style="font-size: 20px;">Очки: 0</p>
+  <button id="restart-btn">ЕЩЁ РАЗ</button>
+</div>
+
+<script src="https://cloudflare.com"></script>
+<script>
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x070b19, 0.016);
+
+  const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 150);
+  camera.position.set(0, 3.2, 6.5);
+  camera.lookAt(0, 1, -10);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  const ambientLight = new THREE.AmbientLight(0x223355, 1.2);
+  scene.add(ambientLight);
+
+  // Зимняя дорога
+  const roadGeo = new THREE.PlaneGeometry(14, 300);
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x151821, roughness: 0.3, metalness: 0.4 });
+  const road = new THREE.Mesh(roadGeo, roadMat);
+  road.rotation.x = -Math.PI / 2;
+  road.position.z = -120;
+  scene.add(road);
+
+  // Сугробы по бокам
+  const snowBankGeo = new THREE.BoxGeometry(20, 1.5, 300);
+  const snowBankMat = new THREE.MeshStandardMaterial({ color: 0xdbe9f4, roughness: 0.9 });
+  const leftBank = new THREE.Mesh(snowBankGeo, snowBankMat);
+  leftBank.position.set(-17, 0.5, -120);
+  scene.add(leftBank);
+  const rightBank = leftBank.clone();
+  rightBank.position.x = 17;
+  scene.add(rightBank);
+
+  // Разметка и фонари
+  const lines = [];
+  const lamps = [];
+  const lineGeo = new THREE.PlaneGeometry(0.2, 3);
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0x8899aa });
+
+  for (let i = 0; i < 25; i++) {
+    [-3.5, 0, 3.5].forEach(x => {
+      const line = new THREE.Mesh(lineGeo, lineMat);
+      line.rotation.x = -Math.PI / 2;
+      line.position.set(x, 0.02, -i * 10);
+      scene.add(line);
+      lines.push(line);
+    });
+
+    if (i % 3 === 0) {
+      [-7.2, 7.2].forEach(x => {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 6), new THREE.MeshBasicMaterial({ color: 0x333333 }));
+        pole.position.set(x, 3, -i * 10);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.3), new THREE.MeshBasicMaterial({ color: 0xffaa44 }));
+        bulb.position.set(x > 0 ? -0.5 : 0.5, 2.8, 0);
+        pole.add(bulb);
+        scene.add(pole);
+        lamps.push(pole);
+      });
+    }
+  }
+
+  // Машина игрока
+  const player = new THREE.Group();
+  const bodyMesh = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.65, 3.8), new THREE.MeshStandardMaterial({ color: 0x111111, metalness: 0.7, roughness: 0.2 }));
+  bodyMesh.position.y = 0.55;
+  player.add(bodyMesh);
+
+  const cabinMesh = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.5, 1.9), new THREE.MeshStandardMaterial({ color: 0x050505 }));
+  cabinMesh.position.set(0, 1.05, -0.2);
+  player.add(cabinMesh);
+
+  // Фары и стоп-сигналы
+  const headLightL = new THREE.SpotLight(0xddeeff, 3, 45, 0.5, 0.5, 1);
+  headLightL.position.set(-0.6, 0.6, -1.8);
+  headLightL.target.position.set(-0.6, 0, -20);
+  player.add(headLightL);
+  player.add(headLightL.target);
+
+  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff0022 });
+  const tailL = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.15, 0.1), tailLightMat);
+  tailL.position.set(-0.6, 0.6, 1.91);
+  const tailR = tailL.clone();
+  tailR.position.x = 0.6;
+  player.add(tailL, tailR);
+  scene.add(player);
+
+  // Снег
+  const snowCount = 600;
+  const snowGeo = new THREE.BufferGeometry();
+  const snowPos = new Float32Array(snowCount * 3);
+  for (let i = 0; i < snowCount * 3; i += 3) {
+    snowPos[i] = (Math.random() - 0.5) * 30;
+    snowPos[i + 1] = Math.random() * 15;
+    snowPos[i + 2] = (Math.random() - 0.5) * 100 - 30;
+  }
+  snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+  const snowSystem = new THREE.Points(snowGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.12 }));
+  scene.add(snowSystem);
+
+  // Трафик
+  const traffic = [];
+  const lanes = [-5.2, -1.75, 1.75, 5.2];
+  const carColors = [0x882222, 0x224477, 0xcccccc, 0x226633, 0xddaa22];
+
+  function spawnTraffic() {
+    const car = new THREE.Group();
+    const color = carColors[Math.floor(Math.random() * carColors.length)];
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.7, 3.6), new THREE.MeshStandardMaterial({ color }));
+    mesh.position.y = 0.55;
+    car.add(mesh);
+
+    const laneIdx = Math.floor(Math.random() * lanes.length);
+    const isOncoming = laneIdx < 2; // Левые 2 полосы - встречка
+    car.position.set(lanes[laneIdx], 0, -130);
+    if (isOncoming) {
+      car.rotation.y = Math.PI;
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.2, 0.1), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+      hl.position.set(0, 0.55, 1.81);
+      car.add(hl);
+    } else {
+      const tl = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.2, 0.1), new THREE.MeshBasicMaterial({ color: 0xff1111 }));
+      tl.position.set(0, 0.55, 1.81);
+      car.add(tl);
+    }
+
+    car.userData = { speed: isOncoming ? 0.5 : -0.35, passed: false };
+    scene.add(car);
+    traffic.push(car);
+  }
+
+  // Управление
+  const input = { left: false, right: false, gas: false, brake: false };
+  const bindBtn = (id, key) => {
+    const el = document.getElementById(id);
+    el.addEventListener('touchstart', e => { e.preventDefault(); input[key] = true; });
+    el.addEventListener('touchend', e => { e.preventDefault(); input[key] = false; });
+    el.addEventListener('mousedown', () => input[key] = true);
+    el.addEventListener('mouseup', () => input[key] = false);
+  };
+  bindBtn('btn-left', 'left');
+  bindBtn('btn-right', 'right');
+  bindBtn('btn-gas', 'gas');
+  bindBtn('btn-brake', 'brake');
+
+  let speed = 0.8;
+  let vx = 0;
+  let score = 0;
+  let isGameOver = false;
+  let spawnTimer = 0;
+
+  function showNearMiss() {
+    const el = document.getElementById('near-miss');
+    el.style.opacity = 1;
+    setTimeout(() => el.style.opacity = 0, 700);
+  }
+
+  function animate() {
+    if (isGameOver) return;
+    requestAnimationFrame(animate);
+
+    // Физика скорости и заноса (зимний лёд)
+    if (input.gas) speed = Math.min(speed + 0.015, 2.2);
+    else if (input.brake) speed = Math.max(speed - 0.03, 0.4);
+    else speed = Math.max(speed - 0.005, 0.8);
+
+    const steerForce = 0.022;
+    if (input.left) vx -= steerForce;
+    if (input.right) vx += steerForce;
+    vx *= 0.88; // Инерция скольжения по снегу
+
+    player.position.x += vx;
+    player.position.x = Math.max(-6.0, Math.min(6.0, player.position.x));
+    player.rotation.y = -vx * 1.4; // Визуальный угол заноса
+    player.rotation.z = vx * 0.5;  // Крен кузова
+
+    // Движение дороги и фонарей
+    lines.forEach(l => { l.position.z += speed; if (l.position.z > 10) l.position.z -= 250; });
+    lamps.forEach(p => { p.position.z += speed; if (p.position.z > 10) p.position.z -= 250; });
+
+    // Снег
+    const pos = snowSystem.geometry.attributes.position.array;
+    for (let i = 0; i < pos.length; i += 3) {
+
+using UnityEngine;
+using TMPro;
+
+public class ShashkiScoreManager : MonoBehaviour
+{
+    public Rigidbody carRb;
+    public TextMeshProUGUI scoreText;
+    public TextMeshProUGUI comboText;
+    public float minSpeedKmh = 90f;
+    public float nearMissDistance = 3.2f;
+    public LayerMask trafficLayer;
+
+    private float score;
+    private int combo = 1;
+    private float comboTimer;
+
+    void Update()
+    {
+        float speedKmh = carRb.linearVelocity.magnitude * 3.6f;
+
+        if (speedKmh > minSpeedKmh)
+        {
+            score += (speedKmh * 0.1f) * combo * Time.deltaTime;
+            CheckNearMiss(speedKmh);
+        }
+
+        if (comboTimer > 0)
+        {
+            comboTimer -= Time.deltaTime;
+            if (comboTimer <= 0) combo = 1;
+        }
+
+        if (scoreText != null) scoreText.text = Mathf.FloorToInt(score).ToString();
+        if (comboText != null) comboText.text = combo > 1 ? $"x{combo} ШАШКИ!" : "";
+    }
+
+    void CheckNearMiss(float speedKmh)
+    {
+        Collider[] hits = Physics.OverlapSphere(transform.position, nearMissDistance, trafficLayer);
+        foreach (var hit in hits)
+        {
+            TrafficCar car = hit.GetComponent<TrafficCar>();
+            if (car != null && !car.isScored)
+            {
+                car.isScored = true;
+                combo = Mathf.Min(combo + 1, 10);
+                comboTimer = 4.0f;
+                score += 250 * combo;
+            }
+        }
+    }
+}
+
+using UnityEngine;
+
+public class TrafficCar : MonoBehaviour
+{
+    public float speed = 15f; // м/с (~54 км/ч)
+    [HideInInspector] public bool isScored = false;
+
+    void Update()
+    {
+        transform.Translate(Vector3.forward * speed * Time.deltaTime);
+    }
+}
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Шашки: Ночной Дмитров 3D</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body { overflow: hidden; background: #040710; font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #fff; }
+  #ui { position: absolute; top: 15px; left: 15px; right: 15px; display: flex; justify-content: space-between; pointer-events: none; z-index: 10; }
+  .panel { background: rgba(10, 15, 30, 0.78); border: 1px solid rgba(100, 180, 255, 0.35); padding: 10px 15px; border-radius: 12px; backdrop-filter: blur(6px); }
+  .district { font-size: 11px; font-weight: 700; color: #00ffcc; letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: 2px; }
+  .score { font-size: 22px; font-weight: 800; color: #4db8ff; }
+  .speed { font-size: 18px; font-weight: 700; color: #ffae42; }
+  #near-miss { position: absolute; top: 24%; left: 50%; transform: translate(-50%, -50%); font-size: 24px; font-weight: 900; color: #00ffcc; text-shadow: 0 0 15px #00ffcc; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 10; text-align: center; }
+  #controls { position: absolute; bottom: 25px; left: 20px; right: 20px; display: flex; justify-content: space-between; z-index: 10; }
+  .btn-group { display: flex; gap: 15px; }
+  .ctrl-btn { width: 70px; height: 70px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); border: 2px solid rgba(255, 255, 255, 0.3); color: white; font-size: 24px; display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
+  .ctrl-btn:active { background: rgba(77, 184, 255, 0.45); border-color: #4db8ff; }
+  #game-over { position: absolute; inset: 0; background: rgba(5, 8, 17, 0.9); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 20; text-align: center; padding: 20px; }
+  #game-over h1 { font-size: 32px; color: #ff4d4d; margin-bottom: 10px; }
+  #restart-btn { margin-top: 20px; padding: 15px 35px; font-size: 18px; font-weight: bold; background: #4db8ff; color: #050811; border: none; border-radius: 12px; }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div class="panel">
+    <div class="district" id="district-val">ДМИТРОВ • УЛ. ПРОФЕССИОНАЛЬНАЯ</div>
+    <div class="score" id="score-val">0</div>
+  </div>
+  <div class="panel" style="text-align: right;">
+    <div style="font-size: 11px; opacity: 0.7;">СКОРОСТЬ</div>
+    <div class="speed"><span id="speed-val">80</span> км/ч</div>
+  </div>
+</div>
+
+<div id="near-miss">ОПАСНЫЙ ОБГОН +250!</div>
+
+<div id="controls">
+  <div class="btn-group">
+    <div class="ctrl-btn" id="btn-left">◀</div>
+    <div class="ctrl-btn" id="btn-right">▶</div>
+  </div>
+  <div class="btn-group">
+    <div class="ctrl-btn" id="btn-brake" style="border-color: rgba(255,80,80,0.5);">🛑</div>
+    <div class="ctrl-btn" id="btn-gas" style="border-color: rgba(80,255,120,0.5);">⚡</div>
+  </div>
+</div>
+
+<div id="game-over">
+  <h1>АВАРИЯ В ДМИТРОВЕ!</h1>
+  <p id="final-score" style="font-size: 20px;">Очки: 0</p>
+  <button id="restart-btn">ЕЩЁ РАЗ</button>
+</div>
+
+<script src="https://cloudflare.com"></script>
+<script>
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x060a16, 0.014);
+
+  const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 180);
+  camera.position.set(0, 3.2, 6.5);
+  camera.lookAt(0, 1.2, -12);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  const ambientLight = new THREE.AmbientLight(0x283a5e, 1.4);
+  scene.add(ambientLight);
+
+  // Асфальт с эффектом влаги от зимних реагентов
+  const roadGeo = new THREE.PlaneGeometry(14.5, 340);
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x13161f, roughness: 0.25, metalness: 0.55 });
+  const road = new THREE.Mesh(roadGeo, roadMat);
+  road.rotation.x = -Math.PI / 2;
+  road.position.z = -140;
+  scene.add(road);
+
+  // Снежные брустверы вдоль бордюров
+  const snowCurbGeo = new THREE.BoxGeometry(1.4, 0.55, 340);
+  const snowCurbMat = new THREE.MeshStandardMaterial({ color: 0xb8c7d9, roughness: 0.9 });
+  const leftCurb = new THREE.Mesh(snowCurbGeo, snowCurbMat);
+  leftCurb.position.set(-7.8, 0.25, -140);
+  const rightCurb = leftCurb.clone();
+  rightCurb.position.x = 7.8;
+  scene.add(leftCurb, rightCurb);
+
+  // Заснеженная земля вокруг
+  const groundGeo = new THREE.PlaneGeometry(160, 340);
+  const groundMat = new THREE.MeshStandardMaterial({ color: 0xd0dfee, roughness: 0.95 });
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, -0.05, -140);
+  scene.add(ground);
+
+  // Генератор текстур для вывесок и окон домов Дмитрова
+  function createBuildingTexture(type) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128; canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = type === 'mall' ? '#1a2234' : '#252b38';
+    ctx.fillRect(0, 0, 128, 256);
+
+    // Окна
+    for (let y = 16; y < 230; y += 24) {
+      for (let x = 12; x < 110; x += 22) {
+        if (Math.random() > 0.42) {
+          ctx.fillStyle = Math.random() > 0.25 ? '#ffdf88' : '#aaddff';
+          ctx.fillRect(x, y, 14, 14);
+        } else {
+          ctx.fillStyle = '#111520';
+          ctx.fillRect(x, y, 14, 14);
+        }
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    return tex;
+  }
+
+  function createSignTexture(text, bg = '#0055aa') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512; canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(6, 6, 500, 116);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 36px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 256, 64);
+    return new THREE.CanvasTexture(canvas);
+  }
+
+  // Разметка, фонари и объекты Дмитрова
+  const scrollingObjects = [];
+  const lineGeo = new THREE.PlaneGeometry(0.2, 3);
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0x99aabb });
+
+  const bldTex1 = createBuildingTexture('panel');
+  const bldTex2 = createBuildingTexture('mall');
+
+  const dmitrovSigns = [
+    createSignTexture('ДМИТРОВ • ЦЕНТР'),
+    createSignTexture('УЛ. ПРОФЕССИОНАЛЬНАЯ'),
+    createSignTexture('ДМИТРОВСКИЙ КРЕМЛЬ'),
+    createSignTexture('КАНАЛ ИМ. МОСКВЫ')
+  ];
+
+  // Функция создания знаковых объектов Дмитрова
+  function createLandmark(zPos, index) {
+    const group = new THREE.Group();
+    group.position.z = zPos;
+
+    // 1. Зона Кремля (каждый 18-й блок)
+    if (index === 16) {
+      // Земляной вал Кремля слева
+      const rampart = new THREE.Mesh(new THREE.ConeGeometry(16, 7, 4), new THREE.MeshStandardMaterial({ color: 0xdce8f5 }));
+      rampart.position.set(-22, 3.5, 0);
+      rampart.rotation.y = Math.PI / 4;
+      group.add(rampart);
+
+      // Успенский собор с золотым куполом
+      const churchBody = new THREE.Mesh(new THREE.BoxGeometry(7, 8, 7), new THREE.MeshStandardMaterial({ color: 0xf4f6fa }));
+      churchBody.position.set(-22, 8, 0);
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 16), new THREE.MeshStandardMaterial({ color: 0xffcc33, metalness: 0.8, roughness: 0.2 }));
+      dome.position.set(-22, 13, 0);
+      const churchLight = new THREE.PointLight(0xffdd88, 2.5, 30);
+      churchLight.position.set(-16, 10, 0);
+      group.add(churchBody, dome, churchLight);
+
+      // Новогодняя ёлка на площади справа
+      const tree = new THREE.Mesh(new THREE.ConeGeometry(2.5, 8, 8), new THREE.MeshStandardMaterial({ color: 0x0f4d25 }));
+      tree.position.set(14, 4, 0);
+      const star = new THREE.Mesh(new THREE.SphereGeometry(0.4), new THREE.MeshBasicMaterial({ color: 0xff2244 }));
+      star.position.set(14, 8.2, 0);
+      group.add(tree, star);
+    }
+    // 2. Мост через Канал имени Москвы (каждый 24-й блок)
+    else if (index === 24) {
+      const archMat = new THREE.MeshStandardMaterial({ color: 0x2a4b7c, metalness: 0.6 });
+      const leftTruss = new THREE.Mesh(new THREE.BoxGeometry(0.6, 5.5, 22), archMat);
+      leftTruss.position.set(-7.6, 2.75, 0);
+      const rightTruss = leftTruss.clone();
+      rightTruss.position.x = 7.6;
+      const topBeam = new THREE.Mesh(new THREE.BoxGeometry(15.8, 0.6, 22), archMat);
+      topBeam.position.set(0, 5.5, 0);
+      // Синяя архитектурная подсветка моста
+      const bridgeGlow = new THREE.Mesh(new THREE.BoxGeometry(15.4, 0.15, 22), new THREE.MeshBasicMaterial({ color: 0x00aaff }));
+      bridgeGlow.position.set(0, 5.1, 0);
+      group.add(leftTruss, rightTruss, topBeam, bridgeGlow);
+    }
+    // 3. Обычная застройка Профессиональной улицы (панельки, ТЦ, деревья)
+    else {
+      [-1, 1].forEach(side => {
+        if (Math.random() > 0.25) {
+          const isTall = Math.random() > 0.4;
+          const h = isTall ? 14 + Math.random() * 8 : 6 + Math.random() * 3;
+          const w = 8 + Math.random() * 4;
+          const d = 9 + Math.random() * 4;
+          const bld = new THREE.Mesh(
+            new THREE.BoxGeometry(w, h, d),
+            new THREE.MeshStandardMaterial({ map: isTall ? bldTex1 : bldTex2 })
+          );
+          bld.position.set(side * (16 + Math.random() * 4), h / 2, 0);
+          group.add(bld);
+
+          // Неоновая вывеска на ТЦ или магазине
+          if (!isTall && Math.random() > 0.4) {
+            const neonColor = Math.random() > 0.5 ? 0xff2266 : 0x00e5ff;
+            const neon = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.8, 5), new THREE.MeshBasicMaterial({ color: neonColor }));
+            neon.position.set(side * 12, 4.5, 0);
+
+
+
